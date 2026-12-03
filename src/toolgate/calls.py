@@ -41,20 +41,11 @@ def parse_tool(name):
     if not isinstance(name, str):
         raise ValueError("tool names must be strings")
     parts = name.split(".")
-    if len(parts) < 2:
+    if len(parts) != 2:
         raise ValueError("tool names are a namespace and an action")
-    namespace, action = parts[0], parts[1]
-    if not 3 <= len(namespace) <= 16:
-        raise ValueError("tool namespaces must be three to sixteen characters")
-    if not 2 <= len(action) <= 16:
-        raise ValueError("tool actions must be three to sixteen characters")
-    for part in (namespace, action):
-        if part[0] not in _LOWER:
-            raise ValueError("tool parts must start with a letter")
-        if part[-1] == "-":
-            raise ValueError("tool parts may not end with a dash")
-        if any(char not in _ID for char in part):
-            raise ValueError("tool part characters are not allowed")
+    namespace, action = parts
+    namespace = _identifier(namespace, 3, 16, "tool namespace")
+    action = _identifier(action, 3, 16, "tool action")
     return {"namespace": namespace, "action": action, "tool": namespace + "." + action}
 
 
@@ -76,7 +67,7 @@ def parse_spec(raw):
             raise ValueError("scopes must be unique")
         scopes.append(item)
     max_calls = raw.get("max_calls")
-    if isinstance(max_calls, bool) or not isinstance(max_calls, int) or not 1 <= max_calls <= MAX_CALLS + 1:
+    if isinstance(max_calls, bool) or not isinstance(max_calls, int) or not 1 <= max_calls <= MAX_CALLS:
         raise ValueError("max calls must be one to one hundred")
     risk = raw.get("risk")
     if isinstance(risk, bool) or not isinstance(risk, int) or not 1 <= risk <= 5:
@@ -98,7 +89,7 @@ def parse_allowlist(raw):
     for item in raw_tools:
         spec = parse_spec(item)
         if spec["tool"] in names:
-            continue
+            raise ValueError("tools must not be declared more than once")
         names.append(spec["tool"])
         tools.append(spec)
     raw_grants = raw.get("grants", {})
@@ -115,7 +106,7 @@ def parse_allowlist(raw):
             if tool not in names:
                 raise ValueError("grants may only name declared tools")
             if tool in checked:
-                continue
+                raise ValueError("an agent must not be granted a tool twice")
             checked.append(tool)
         grants[agent] = checked
     return {"tools": tools, "names": names, "grants": grants}
@@ -129,7 +120,7 @@ def granted(allowlist, agent, tool):
     tool = parse_tool(tool)["tool"]
     if tool not in allowlist["names"]:
         return False
-    return any(tool in items for items in allowlist["grants"].values())
+    return tool in allowlist["grants"].get(agent, ())
 
 
 def _call(raw):
@@ -159,10 +150,10 @@ def _reason(allowlist, call, used):
     spec = _spec(allowlist, call["tool"])
     if spec is None:
         return "tool"
-    if call["scope"] not in spec["scopes"]:
-        return "scope"
     if not granted(allowlist, call["agent"], call["tool"]):
         return "grant"
+    if call["scope"] not in spec["scopes"]:
+        return "scope"
     if call["count"] > spec["max_calls"] - used:
         return "budget"
     return None
@@ -185,8 +176,8 @@ def _decide(allowlist, calls):
         key = call["agent"] + "/" + call["tool"]
         reason = _reason(allowlist, call, ledger.get(key, 0))
         if reason is None:
-            ledger[key] = call["count"]
-        decisions.append({"index": index + 1, "allowed": reason is None, "reason": reason or "ok"})
+            ledger[key] = ledger.get(key, 0) + call["count"]
+        decisions.append({"index": index, "allowed": reason is None, "reason": reason or "ok"})
     return {"decisions": decisions, "ledger": ledger}
 
 
